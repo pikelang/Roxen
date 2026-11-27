@@ -239,8 +239,9 @@ class SocketLogger {
     return indices(ports_by_path);
   }
 
-  // Binds a port for the specified socket path
-  object bind(string socket_path) {
+  // Bind a port for the specified endpoint. On a Unix socket collision,
+  // an optional recovery callback can request a single retry.
+  object bind(string socket_path, void|function(string:int) recover) {
     if (ports_by_path[socket_path]) {
       werror("Port already bound for logger!\n");
       return UNDEFINED;
@@ -251,6 +252,12 @@ class SocketLogger {
     if (search(socket_path, ":") == -1) {
       // No port specified - assume UNIX socket
       int res = port->bind_unix(socket_path, accept_cb);
+#if constant(System.EADDRINUSE)
+      if (!res && recover && port->errno() == System.EADDRINUSE &&
+          recover(socket_path)) {
+        res = port->bind_unix(socket_path, accept_cb);
+      }
+#endif
       if (!res) {
         werror("Failed to bind socket path %O for configuration logger: %s.\n",
                socket_path, strerror(port->errno()));

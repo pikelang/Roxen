@@ -5031,8 +5031,60 @@ void low_init(void|int modules_already_enabled)
 
 DataCache datacache;
 
-// Handle changes in js logger endpoints
-void json_log_endpoint_cb(object v) {
+protected string default_json_log_endpoint()
+{
+  return "$JSONLOGDIR/" + Roxen.short_name(name) + ".jsonlog";
+}
+
+#if constant(_Stdio.__HAVE_CONNECT_UNIX__) && constant(System.ECONNREFUSED) && constant(alarm)
+protected int remove_stale_json_log_socket(string path)
+{
+  Stdio.Stat before = file_stat(path, 1);
+  if (!before || !before->issock) {
+    return 0;
+  }
+
+  // Pike 8.0's connect_unix() can block on a full accept queue. Use a
+  // direct child so neither process creation nor status depends on forkd.
+  // The child's alarm is a backstop if the parent exits during the probe.
+  constant probe_timeout_us = 1000000;
+  constant process_exited = 2; // Process.Process()->status()
+  int deadline = gethrtime() + probe_timeout_us;
+  if (catch {
+    Process.Process probe = Process.spawn_pike(({ "-e", #"
+      alarm(5);
+      Stdio.File socket = Stdio.File();
+      exit(!socket->connect_unix(argv[-1]) &&
+           socket->errno() == System.ECONNREFUSED ? System.ECONNREFUSED : 0);
+    ", path }), ([ "forkd": 0 ]));
+
+    while (probe->status() != process_exited) {
+      int remaining = deadline - gethrtime();
+      if (remaining <= 0) {
+        probe->kill(signum("SIGKILL"));
+        // Pike reaps direct children. Don't block on wait() after a timeout.
+        return 0;
+      }
+      sleep(min(0.01, remaining / 1000000.0));
+    }
+    // The process has exited, so wait() only retrieves its exit status.
+    if (gethrtime() >= deadline || probe->wait() != System.ECONNREFUSED) {
+      return 0;
+    }
+  }) {
+    return 0;
+  }
+
+  // Leave replacements alone. This is not a lock against concurrent starts.
+  Stdio.Stat after = file_stat(path, 1);
+  return after && after->issock && before->dev == after->dev &&
+    before->ino == after->ino && before->ctime == after->ctime &&
+    before->ctime_nsec == after->ctime_nsec && rm(path);
+}
+#endif
+
+// Handle changes in JSON logger endpoints.
+void json_log_endpoint_cb(object v, void|int recover_default) {
   if (!json_logger) return;
 
   array new_endpoints = v->query();
@@ -5043,15 +5095,23 @@ void json_log_endpoint_cb(object v) {
   // Bind any new ports
   foreach(new_endpoints, string ep) {
     if (!ep || (ep == "")) continue;
-    ep = roxen_path(ep);
     string json_log_dir = combine_path(getcwd(), roxen.query_configuration_dir(), "_jsonlog");
     if (!Stdio.exist(json_log_dir)) {
       mkdir(json_log_dir, 0700);
     }
-    ep = replace(ep, "$JSONLOGDIR", json_log_dir);
+    function(string:int) recover;
+#if constant(_Stdio.__HAVE_CONNECT_UNIX__) && constant(System.ECONNREFUSED) && constant(alarm)
+    // On BSD-derived kernels a full accept queue can also return
+    // ECONNREFUSED. Only use this probe to reclaim sockets on Linux.
+    if (recover_default && ep == default_json_log_endpoint() &&
+        uname()->sysname == "Linux") {
+      recover = remove_stale_json_log_socket;
+    }
+#endif
+    ep = replace(roxen_path(ep), "$JSONLOGDIR", json_log_dir);
 
     if (!obsolete[ep]) {
-      json_logger->bind(ep);
+      json_logger->bind(ep, recover);
     }
     obsolete[ep] = 0;
   }
@@ -5072,7 +5132,7 @@ protected void set_module_max_priority(Variable.Variable var)
   }
 }
 
-protected void create()
+protected void create(void|int recover_default_json_log)
 {
   if (!name) error ("Configuration name not set through bootstrap_info.\n");
 
@@ -5601,11 +5661,10 @@ below.</p>
                  "the access counter log."), 
          0, lambda(){ return !query("Log");});
 
-  defvar("JSONLogEndpoints", ({ "$JSONLOGDIR/" + Roxen.short_name(name) + ".jsonlog" }),
+  defvar("JSONLogEndpoints", ({ default_json_log_endpoint() }),
          DLOCALE(1076, "Logging: JSON Logging endpoints"), TYPE_STRING_LIST,
          DLOCALE(1077, "Socket paths and/or IP:ports to bind for log output from this configuration. "
-                 "$JSONLOGDIR will expand to &lt;configuration directory&gt;/_jsonlog where sockets should be reasonably secure."))
-    ->add_changed_callback(json_log_endpoint_cb);
+                 "$JSONLOGDIR will expand to &lt;configuration directory&gt;/_jsonlog where sockets should be reasonably secure."));
 
   defvar("Domain", roxen.get_domain(), DLOCALE(34, "Domain"),
          TYPE_STRING|VAR_PUBLIC|VAR_NO_DEFAULT,
@@ -6128,9 +6187,10 @@ server to cut down the queue length after spikes of heavy load."))
     set ("compat_level", "2.1");
   setvars( retrieved_vars );
 
-  // We need to call this, otherwise json_log won't be setup propertly
-  // when using default values.
-  json_log_endpoint_cb(getvar("JSONLogEndpoints"));
+  // Bind once after restoring the settings, including when using the default.
+  Variable.Variable json_log_endpoints = getvar("JSONLogEndpoints");
+  json_log_endpoints->add_changed_callback(json_log_endpoint_cb);
+  json_log_endpoint_cb(json_log_endpoints, recover_default_json_log);
 
 //   report_debug("[restore: %.1fms] ", (gethrtime()-st)/1000.0 );
 

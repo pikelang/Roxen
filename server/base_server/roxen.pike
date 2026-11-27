@@ -6458,14 +6458,14 @@ Configuration get_admin_configuration()
   return admin_config;
 }
 
-Configuration enable_configuration(string name)
+Configuration enable_configuration(string name, void|int during_startup)
 {
 #ifdef DEBUG
   if (get_configuration (name))
     error ("A configuration called %O already exists.\n", name);
 #endif
   bootstrap_info->set (name);
-  Configuration cf = _configuration();
+  Configuration cf = _configuration(during_startup);
   configurations += ({ cf });
   fix_config_lookup();
   return cf;
@@ -6499,7 +6499,7 @@ void enable_configurations()
     int is_admin_config;
     report_debug("\nEnabling the configuration %s ...\n", config);
     if(err=catch {
-        conf_obj = enable_configuration(config);
+        conf_obj = enable_configuration(config, 1);
         is_admin_config = conf_obj->start(0);
       })
       report_error("\n"+LOC_M(35, "Error while loading configuration %s%s"),
