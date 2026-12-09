@@ -25,44 +25,66 @@ mixed transform_from_form( string what,mapping v )
   return what;
 }
 
+protected string form_key(string key)
+  //! Return the key used to detect duplicates in the configuration editor.
+{
+  return key;
+}
+
+protected constant duplicate_key_warning = "Duplicate mapping keys are not allowed.\n";
+
 protected int _current_count = time()*100+(gethrtime()/10000);
 int(0..1) set_from_form(RequestID id)
 {
   int rn, do_goto;
-  mapping new = ([]);
   mapping vl = get_form_vars(id);
-  // first do the assign...
   if( (int)vl[".count"] != _current_count )
     return 0;
   _current_count++;
 
-  // Update all values
+  // Track rows by number so deleting one does not remove another row
+  // with the same key.
+  mapping(int:string) keys = ([]);
   foreach( indices(vl), string vv )
     if( sscanf( vv, ".set.%da", rn ) && vl[".set."+rn+"b"] ) {
-      new[vl[".set."+rn+"a"]] = transform_from_form( vl[".set."+rn+"b"], vl );
+      keys[rn] = vl[".set."+rn+"a"];
       m_delete(id->real_variables, path()+vv);
       m_delete(id->real_variables, path()+".set."+rn+"b");
     }
 
-  // then the possible add.
-  if( vl[".new.x"] )
-  {
-    do_goto = 1;
-    m_delete( id->real_variables, path()+".new.x" );
-    new[""] = transform_from_form( "",vl );
-  }
-
-  // .. and delete ..
   foreach( indices(vl), string vv )
     if( sscanf( vv, ".delete.%d.x%*s", rn )==2 )
     {
       do_goto = 1;
       m_delete( id->real_variables, path()+vv );
-      m_delete( new, vl[".set."+rn+"a"] );
-      m_delete( new, vl[".set."+rn+"b"] );
+      m_delete( keys, rn );
     }
 
-  if(equal(new,query())) return 0;
+  int add_row = !!vl[".new.x"];
+  if (add_row) {
+    do_goto = 1;
+    m_delete(id->real_variables, path()+".new.x");
+  }
+
+  multiset(string) seen = (<>);
+  foreach (values(keys) + (add_row ? ({ "" }) : ({})), string key) {
+    string canonical = form_key(key);
+    if (seen[canonical]) {
+      set_warning(duplicate_key_warning);
+      return 0;
+    }
+    seen[canonical] = 1;
+  }
+  if (get_warnings() == duplicate_key_warning)
+    set_warning(0);
+
+  mapping new = ([]);
+  foreach (keys; int row; string key)
+    new[key] = transform_from_form(vl[".set."+row+"b"], vl);
+  if (add_row)
+    new[""] = transform_from_form("", vl);
+
+  if(equal(new,query_for_editing())) return 0;
 
   array b;
   mixed q = catch( b = verify_set_from_form( new ) );
@@ -131,7 +153,7 @@ LocaleString val_title = LOCALE(473, "Value");
 
 string render_view( RequestID id, void|mapping additional_args )
 {
-  mapping val = query();
+  mapping val = query_for_editing();
   string res = "<table>\n";
 
   if(sizeof(val))
@@ -161,7 +183,7 @@ string render_form( RequestID id, void|mapping additional_args )
   string res = "<a name='"+path()+"'>\n</a><table>\n"
     "<input type='hidden' name='"+prefix+"count' value='"+_current_count+"' />\n";
 
-  mapping val = query();
+  mapping val = query_for_editing();
 
   if(sizeof(val)) {
     res += "<tr><th align='left'>" + key_title + "</th>"

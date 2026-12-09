@@ -489,7 +489,7 @@ class Variable
     //! the variable was changed back to it's default value and 0
     //! otherwise.
   {
-    if( equal( to, query() ) )
+    if( equal( to, query_for_editing() ) )
       return 0;
 
     if( !equal(to, default_value() ) )
@@ -515,6 +515,12 @@ class Variable
     if( !zero_type( v = changed_values[ _id ] ) )
       return v;
     return default_value();
+  }
+
+  protected mixed query_for_editing()
+    //! Current value for editing when @[query()] returns a derived value.
+  {
+    return query();
   }
 
   mixed encode()
